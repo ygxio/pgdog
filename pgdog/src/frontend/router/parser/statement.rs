@@ -3,8 +3,9 @@ use std::ptr;
 use std::sync::Arc;
 
 use super::{
-    StatementParameters,
+    AnySplit, StatementParameters,
     advisory_lock::{AdvisoryLocks, advisory_locks_from_func_call, collect_values_columns},
+    any_split::{self, ArrayKeys},
     function::Function,
 };
 use crate::util::ResultControlFlowExt;
@@ -285,6 +286,7 @@ pub(crate) struct StatementParser<'a, 'b> {
     /// Sharding key lookups that missed the cache and need to be resolved.
     pending_lookups: Vec<PendingLookup>,
     resolved_lookups: Option<&'b ResolvedLookups>,
+    any_split: Option<AnySplit>,
 
     /// When recursing, if we see a subquery, should we recurse into it or ignore it?
     /// Added for the ability to try to `shard()` the top-level statement (ignoring any subqueries within)
@@ -312,6 +314,7 @@ impl<'a, 'b: 'a> StatementParser<'a, 'b> {
             all_omnisharded: None,
             pending_lookups: Vec::new(),
             resolved_lookups: None,
+            any_split: None,
             ignore_subqueries: false,
             insert_rewritten: false,
         }
@@ -807,6 +810,10 @@ impl<'a, 'b: 'a> StatementParser<'a, 'b> {
     }
 
     /// Take the pending sharding key lookups recorded while parsing.
+    pub(crate) fn take_any_split(&mut self) -> Option<AnySplit> {
+        self.any_split.take()
+    }
+
     pub(crate) fn take_pending_lookups(&mut self) -> Vec<PendingLookup> {
         std::mem::take(&mut self.pending_lookups)
     }
@@ -891,10 +898,16 @@ impl<'a, 'b: 'a> StatementParser<'a, 'b> {
                 match (left, right, is_any) {
                     // For ANY expressions with sharding columns, we can't reliably
                     // parse array literals or parameters, so route to all shards.
-                    (SearchResult::Column(column), _, true)
+                    (SearchResult::Column(column), right, true)
                         if self.get_sharded_table(ctx.resolve_column(column)).is_some() =>
                     {
-                        ControlFlow::Break(Ok(Shard::All))
+                        let split = match right {
+                            Some(SearchResult::Value(Value::Placeholder(pos))) => self
+                                .split_any(ctx.resolve_column(column), pos)
+                                .break_err()?,
+                            _ => None,
+                        };
+                        ControlFlow::Break(Ok(split.unwrap_or(Shard::All)))
                     }
                     (SearchResult::Column(column), Some(values), false)
                     | (values, Some(SearchResult::Column(column)), false) => {
@@ -1204,6 +1217,51 @@ impl<'a, 'b: 'a> StatementParser<'a, 'b> {
         };
 
         Some(array_elements_as_text)
+    }
+
+    fn split_any(&mut self, column: Column<'a>, pos: i32) -> Result<Option<Shard>, Error> {
+        let Some(min_keys) = any_split::min_keys() else {
+            return Ok(None);
+        };
+        let Some(table) = self.get_sharded_table(column) else {
+            return Ok(None);
+        };
+        let Some(index) = usize::try_from(pos).ok().and_then(|pos| pos.checked_sub(1)) else {
+            return Ok(None);
+        };
+        let Some(param) = self
+            .bind
+            .map(|bind| bind.parameter(index))
+            .transpose()?
+            .flatten()
+        else {
+            return Ok(None);
+        };
+        if param.is_null() {
+            return Ok(None);
+        }
+        let Some(keys) = ArrayKeys::decode(param.data(), param.format()) else {
+            return Ok(None);
+        };
+
+        let mut shards = Vec::with_capacity(keys.keys().len());
+        for key in keys.keys() {
+            match self.compute_shard_for_table(Some(table), Value::Integer(*key))? {
+                Some(Shard::Direct(shard)) => shards.push(shard),
+                _ => return Ok(None),
+            }
+        }
+
+        let split = keys.split(index, &shards, self.schema.shards);
+        let targets: Vec<usize> = split.shards().collect();
+        let shard = match targets.as_slice() {
+            [shard] => Shard::Direct(*shard),
+            _ => Shard::Multi(targets),
+        };
+        if keys.keys().len() >= min_keys && !shard.is_direct() {
+            self.any_split = Some(split);
+        }
+        Ok(Some(shard))
     }
 
     /// Compute shard with alias resolution from context.

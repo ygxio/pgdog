@@ -3,7 +3,7 @@
 use pgdog_config::Role;
 
 use crate::frontend::client::TransactionType;
-use crate::frontend::router::parser::ShardsWithPriority;
+use crate::frontend::router::parser::{AnySplit, ShardsWithPriority};
 use crate::frontend::router::sharding::PendingLookup;
 use crate::{
     backend::ShardingSchema,
@@ -52,6 +52,7 @@ pub(crate) struct QueryParserContext<'a> {
     /// Sharding key lookups that missed the cache while routing;
     /// returned to the query engine on the route.
     pub(super) pending_lookups: Vec<PendingLookup>,
+    pub(super) any_split: Option<AnySplit>,
     /// Lookups for bare sharding keys (a comment directive or `SET
     /// pgdog.sharding_key`) that missed the cache. Kept separate until
     /// the statement is classified: they don't apply to omnisharded
@@ -91,6 +92,7 @@ impl<'a> QueryParserContext<'a> {
             router_context,
             shards_calculator,
             pending_lookups: Vec::new(),
+            any_split: None,
             bare_key_lookups,
         })
     }

@@ -249,6 +249,26 @@ impl MultiBinding {
             .as_ref()
             .map_or(client_request, |(request, _)| request);
 
+        let split_requests: Vec<(usize, ClientRequest)> = route
+            .any_split()
+            .map(|split| {
+                split
+                    .shards()
+                    .filter_map(|shard| {
+                        let param = split.parameter(shard)?.clone();
+                        let mut request = request.clone();
+                        let replaced = request.messages.iter_mut().any(|message| match message {
+                            ProtocolMessage::Bind(bind) => {
+                                bind.set_parameter(split.param(), param.clone())
+                            }
+                            _ => false,
+                        });
+                        replaced.then_some((shard, request))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let mut futures = Vec::new();
 
         for server in self.servers.iter_mut() {
@@ -263,6 +283,10 @@ impl MultiBinding {
             };
 
             if send {
+                let request = split_requests
+                    .iter()
+                    .find(|(split_shard, _)| *split_shard == shard)
+                    .map_or(request, |(_, request)| request);
                 futures.push(server.send(request));
             }
         }

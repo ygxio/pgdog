@@ -170,6 +170,7 @@ impl QueryParser {
                     .extend(std::mem::take(&mut context.bare_key_lookups));
 
                 route.set_pending_lookups(std::mem::take(&mut context.pending_lookups));
+                route.set_any_split(context.any_split.take());
 
                 if let Some(role) = context.router_context.sticky.role {
                     match role {

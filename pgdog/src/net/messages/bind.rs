@@ -293,6 +293,17 @@ impl Bind {
         &self.codes
     }
 
+    pub(crate) fn set_parameter(&mut self, index: usize, param: Parameter) -> bool {
+        match self.params.get_mut(index) {
+            Some(slot) => {
+                *slot = param;
+                self.original = None;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Push a parameter to the end of the parameter list with the given format.
     ///
     /// Handles format codes correctly per PostgreSQL semantics:
