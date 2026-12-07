@@ -1,7 +1,7 @@
 use std::{fmt::Display, ops::Deref, sync::Arc};
 
 use super::{
-    Aggregate, DistinctBy, Limit, OrderBy, StatementType, advisory_lock::AdvisoryLocks,
+    Aggregate, AnySplit, DistinctBy, Limit, OrderBy, StatementType, advisory_lock::AdvisoryLocks,
     explain_trace::ExplainTrace, rewrite::statement::projection::ProjectionRewritePlan,
 };
 use crate::frontend::{client::query_engine::TempTableChange, router::sharding::PendingLookup};
@@ -142,6 +142,7 @@ pub(crate) struct Route {
     /// The query engine resolves them and routes the query again;
     /// the query doesn't execute while any are unresolved.
     pending_lookups: Vec<PendingLookup>,
+    any_split: Option<Arc<AnySplit>>,
     /// The temporary table being created/dropped if present
     pub(in crate::frontend) temp_table_change: Option<Box<TempTableChange>>,
     stmt_type: Option<StatementType>,
@@ -233,6 +234,14 @@ impl Route {
     /// Sharding key lookups that missed the cache while routing.
     pub(crate) fn pending_lookups(&self) -> &[PendingLookup] {
         &self.pending_lookups
+    }
+
+    pub(crate) fn any_split(&self) -> Option<&AnySplit> {
+        self.any_split.as_deref()
+    }
+
+    pub(crate) fn set_any_split(&mut self, any_split: Option<AnySplit>) {
+        self.any_split = any_split.map(Arc::new);
     }
 
     pub(crate) fn set_pending_lookups(&mut self, pending_lookups: Vec<PendingLookup>) {

@@ -115,6 +115,7 @@ impl QueryParser {
 
         let shard = parser.shard()?;
         let pending_lookups = parser.take_pending_lookups();
+        context.any_split = parser.take_any_split();
 
         // Collect explain entries from the parser.
         if let Some(recorder) = self.recorder_mut() {

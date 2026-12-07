@@ -2,6 +2,7 @@
 
 pub(crate) mod advisory_lock;
 pub(crate) mod aggregate;
+pub(crate) mod any_split;
 pub(crate) mod binary;
 pub(crate) mod cache;
 pub(crate) mod column;
@@ -34,6 +35,7 @@ pub(crate) mod value;
 mod where_clause;
 
 pub(crate) use aggregate::{Aggregate, AggregateFunction, AggregateTarget};
+pub(crate) use any_split::AnySplit;
 pub(crate) use binary::BinaryStream;
 pub(crate) use cache::{Ast, AstContext, Cache};
 pub(crate) use column::Column;
