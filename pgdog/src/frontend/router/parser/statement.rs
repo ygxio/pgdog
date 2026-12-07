@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::{
     AnySplit, StatementParameters,
     advisory_lock::{AdvisoryLocks, advisory_locks_from_func_call, collect_values_columns},
-    any_split::{self, ArrayKeys},
+    any_split,
     function::Function,
 };
 use crate::util::ResultControlFlowExt;
@@ -1240,26 +1240,59 @@ impl<'a, 'b: 'a> StatementParser<'a, 'b> {
         if param.is_null() {
             return Ok(None);
         }
-        let Some(keys) = ArrayKeys::decode(param.data(), param.format()) else {
+        let format = param.format();
+        let Some(oid) = any_split::element_oid(param.data(), format, table.data_type) else {
             return Ok(None);
         };
-
-        let mut shards = Vec::with_capacity(keys.keys().len());
-        for key in keys.keys() {
-            match self.compute_shard_for_table(Some(table), Value::Integer(*key))? {
-                Some(Shard::Direct(shard)) => shards.push(shard),
+        let Ok(array) = Array::decode_typed(param.data(), format, oid) else {
+            return Ok(None);
+        };
+        let elements = array.into_elements();
+        let count = elements.len();
+        let mut groups: Vec<Vec<Datum>> = vec![Vec::new(); self.schema.shards];
+        for element in elements {
+            let shard = match &element {
+                Datum::Null => continue,
+                Datum::Bigint(key) => {
+                    self.compute_shard_for_table(Some(table), Value::Integer(*key))
+                }
+                Datum::Integer(key) => {
+                    self.compute_shard_for_table(Some(table), Value::Integer(i64::from(*key)))
+                }
+                Datum::SmallInt(key) => {
+                    self.compute_shard_for_table(Some(table), Value::Integer(i64::from(*key)))
+                }
+                other => {
+                    let Ok(encoded) = other.encode(Format::Text) else {
+                        return Ok(None);
+                    };
+                    let Ok(text) = std::str::from_utf8(&encoded) else {
+                        return Ok(None);
+                    };
+                    self.compute_shard_for_table(Some(table), Value::String(text))
+                }
+            };
+            match shard {
+                Ok(Some(Shard::Direct(shard))) if shard < groups.len() => {
+                    groups[shard].push(element)
+                }
                 _ => return Ok(None),
             }
         }
 
-        let split = keys.split(index, &shards, self.schema.shards);
-        let targets: Vec<usize> = split.shards().collect();
+        let targets: Vec<usize> = groups
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| !group.is_empty())
+            .map(|(shard, _)| shard)
+            .collect();
         let shard = match targets.as_slice() {
+            [] => return Ok(None),
             [shard] => Shard::Direct(*shard),
             _ => Shard::Multi(targets),
         };
-        if keys.keys().len() >= min_keys && !shard.is_direct() {
-            self.any_split = Some(split);
+        if count >= min_keys && !shard.is_direct() {
+            self.any_split = AnySplit::new(index, groups, oid, format);
         }
         Ok(Some(shard))
     }
